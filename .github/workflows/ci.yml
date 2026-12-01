@@ -1,0 +1,38 @@
+name: CI
+
+# Every pull request, and every push to main: the planner, engine, watcher,
+# pivot log and API tests. Render deploys main on merge, and this service sends
+# pivot commands, so its safety rules are checked before anything ships.
+# Each file runs on its own, as `python test_x.py` (they share module state).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Tests
+        run: |
+          set -e
+          for t in test_*.py; do
+            echo "::group::$t"
+            python "$t"
+            echo "::endgroup::"
+          done
