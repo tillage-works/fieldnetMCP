@@ -1528,6 +1528,12 @@ async def _pivot_aux_on(pivot_id: str) -> bool | None:
 PIVOT_LOG = _pivotlog.from_env(os.environ.get("PUMPGROUPS_DB_URL", ""), _pivot_summaries, aux_on=_pivot_aux_on,
                                notify=_engine_notify)
 
+import collectors as _collectors  # noqa: E402
+
+# The history the dashboard keeps (collectors.py). water_report is defined further down: looked up when it runs.
+COLLECTORS = _collectors.from_env(os.environ.get("PUMPGROUPS_DB_URL", ""), _pivot_summaries,
+                                  lambda start, end: water_report(start, end), TZ)
+
 
 # ---------------------------------------------------------------------------
 # HTTP app with bearer-token gate
@@ -2024,13 +2030,13 @@ app.add_route("/api/pivots/{pivot_id}/endgun", api_pivot_endgun, methods=["POST"
 app.add_route("/api/pivots/{pivot_id}/raw", api_pivot_raw, methods=["GET"])
 app.add_middleware(BearerAuth)
 
-if WATCHER or ENGINE or PIVOT_LOG:
+if WATCHER or ENGINE or PIVOT_LOG or COLLECTORS:
     _mcp_lifespan = app.router.lifespan_context
 
     @contextlib.asynccontextmanager
     async def _lifespan(a):  # type: ignore[no-untyped-def]
         async with _mcp_lifespan(a) as state:
-            tasks = [asyncio.create_task(x.run_forever()) for x in (WATCHER, ENGINE, PIVOT_LOG) if x]
+            tasks = [asyncio.create_task(x.run_forever()) for x in (WATCHER, ENGINE, PIVOT_LOG, COLLECTORS) if x]
             try:
                 yield state
             finally:
