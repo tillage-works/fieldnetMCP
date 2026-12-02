@@ -13,9 +13,11 @@ with a health row the dashboard's Admin › Connections page shows.
   * water_day     every WATER_S: one day's hours run and applied depth per pivot
                   (server.water_report). It reads the newest day that needs it:
                   never read, or read before FieldNET had finished with it
-                  (within SETTLE_H of the day's end), over the last BACKFILL_DAYS.
-                  So a new install fills the last two weeks within a day, and
-                  each day is read again once its numbers have settled.
+                  (within SETTLE_H of the day's end), back to the season's start
+                  (April 1). So a new install fills the last two weeks within a
+                  day, and each day is read again once its numbers have settled.
+                  While it's filling in days older than BACKFILL_DAYS it reads one
+                  every CATCHUP_S instead, so a season fills in a few days.
 
 Storage: pumpgroups.pivot_status, pumpgroups.water_day and
 pumpgroups.collector, from the dashboard's migration 002 (run at its deploy).
@@ -38,6 +40,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 STATUS_S = 600
 WATER_S = 3600
+CATCHUP_S = 900
 TICK_S = 60
 KEEP_DAYS = 400
 BACKFILL_DAYS = 14
@@ -78,11 +81,18 @@ def water_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
     return out
 
 
-def day_to_read(today: date, read: dict[date, datetime], now: datetime) -> date | None:
-    """The newest day of the last BACKFILL_DAYS (yesterday back) that was never read, or was read
-    before it had settled (less than SETTLE_H after the day ended). None: all read and settled.
-    `read` is when each stored day was read; `now` and those times are aware."""
-    for back in range(1, BACKFILL_DAYS + 1):
+def season_start(today: date) -> date:
+    """The irrigation season the history covers: from April 1 (last year's, before April)."""
+    start = date(today.year, 4, 1)
+    return start if today >= start else date(today.year - 1, 4, 1)
+
+
+def day_to_read(today: date, read: dict[date, datetime], now: datetime, oldest: date | None = None) -> date | None:
+    """The newest day from yesterday back to `oldest` (default: BACKFILL_DAYS back) that was never
+    read, or was read before it had settled (less than SETTLE_H after the day ended). None: all read
+    and settled. `read` is when each stored day was read; `now` and those times are aware."""
+    oldest = oldest or today - timedelta(days=BACKFILL_DAYS)
+    for back in range(1, (today - oldest).days + 1):
         d = today - timedelta(days=back)
         at = read.get(d)
         if at is None:
@@ -162,6 +172,7 @@ class Collectors:
         self.tz = tz
         self.clock = clock
         self.last: dict[str, float] = {}
+        self.water_every = WATER_S
 
     def due(self, name: str, every_s: int) -> bool:
         return self.clock() - self.last.get(name, -1e18) >= every_s
@@ -190,7 +201,10 @@ class Collectors:
     async def water_day(self) -> int | None:
         now = datetime.fromtimestamp(self.clock(), self.tz)
         today = now.date()
-        day = day_to_read(today, await self.store.water_read(today - timedelta(days=BACKFILL_DAYS)), now)
+        oldest = max(season_start(today), today - timedelta(days=KEEP_DAYS))
+        day = day_to_read(today, await self.store.water_read(oldest), now, oldest)
+        # Filling in the season: the next day soon. Caught up: hourly.
+        self.water_every = CATCHUP_S if day is not None and day < today - timedelta(days=BACKFILL_DAYS) else WATER_S
         if day is None:
             return 0
         rows = water_rows(await self.water(day, day))
@@ -201,7 +215,7 @@ class Collectors:
     async def tick(self) -> None:
         if self.due("pivot_status", STATUS_S):
             await self._run("pivot_status", STATUS_S, self.status)
-        if self.due("water_day", WATER_S):
+        if self.due("water_day", self.water_every):
             await self._run("water_day", WATER_S, self.water_day)
 
     async def run_forever(self) -> None:
@@ -231,5 +245,5 @@ def from_env(db_url: str, pivots: PivotsFn, water: WaterFn, tz: Any) -> Collecto
     return Collectors(PgStore(db_url), pivots, water, tz)
 
 
-__all__ = ["Collectors", "PgStore", "status_row", "water_rows", "day_to_read", "from_env", "STATUS_S", "WATER_S",
+__all__ = ["Collectors", "PgStore", "status_row", "water_rows", "day_to_read", "season_start", "from_env", "STATUS_S", "WATER_S", "CATCHUP_S",
            "BACKFILL_DAYS", "SETTLE_H", "KEEP_DAYS"]
