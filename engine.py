@@ -72,7 +72,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from programs import cw, norm
-from watcher import classify
+from watcher import classify, read_automation
 
 CONFIRM_S = 10 * 60  # a command must show up on the pivot within this
 END_TOL_DEG = 2.0  # "stopped at the end of the step" means within this of its end angle
@@ -540,6 +540,7 @@ class Store(Protocol):
     async def log(self, prog: Program, run: Run | None, kind: str, message: str, practice: bool,
                   alert: bool = False, angle: float | None = None, detail: dict[str, Any] | None = None) -> None: ...
     async def heartbeat(self, error: str | None, allow_live: bool) -> None: ...
+    async def automation(self) -> tuple[bool, str | None]: ...  # Pause all automation: (paused, by whom)
 
 
 class PgStore:
@@ -632,6 +633,9 @@ class PgStore:
         print(f"PROGRAM {datetime.now(self.tz).isoformat(timespec='seconds')} {'[practice] ' if practice else ''}"
               f"{prog.pivot_name} '{prog.name}': {kind}: {message}", flush=True)
 
+    async def automation(self) -> tuple[bool, str | None]:
+        return await read_automation(await self.pool())
+
     async def heartbeat(self, error: str | None, allow_live: bool) -> None:
         db = await self.pool()
         await db.execute("INSERT INTO pumpgroups.watcher (id, programs_check_at, programs_error, programs_allow_live) "
@@ -699,6 +703,21 @@ class Engine:
             await self._log(run, outcome, f"{run.program.name} was {outcome} on the dashboard during step {run.step + 1}. "
                             f"The pivot carries on to this step's service stop, {fmt_deg(st['end_deg'])}, and "
                             "nothing more is sent.")
+        # Pause all automation: every running program pauses as if paused by hand (nothing more is
+        # sent; the pivot carries on to the current step's service stop), and nothing armed starts.
+        # Lifting the pause doesn't restart them: each is armed again on purpose.
+        paused, paused_by = await self.store.automation() if hasattr(self.store, "automation") else (False, None)
+        if paused:
+            by = f" by {paused_by}" if paused_by else ""
+            for run in runs:
+                st = run.steps[run.step]
+                await self._pause(run, "automation-paused",
+                                  f"All automation was paused{by} during step {run.step + 1}. {run.program.pivot_name} "
+                                  f"carries on to this step's service stop, {fmt_deg(st['end_deg'])}, and nothing more is sent.")
+            await self.store.heartbeat(None, self.allow_live)
+            if self._alerts and self.notify:
+                await self.notify()
+            return float(self.interval_s)
         armed = await self.store.armed()
         self.seen_idle &= {p.id for p in armed}
         if armed:

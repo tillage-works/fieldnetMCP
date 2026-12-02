@@ -233,6 +233,7 @@ class MemStore:
         self.runs: dict[int, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self.beats = 0
+        self.paused: tuple[bool, str | None] = (False, None)  # Pause all automation
 
     def add(self, prog: E.Program) -> None:
         self.programs[prog.id] = {"p": prog, "state": prog.state, "reason": None}
@@ -288,6 +289,9 @@ class MemStore:
 
     async def heartbeat(self, error, allow_live):
         self.beats += 1
+
+    async def automation(self):
+        return self.paused
 
     def kinds(self) -> list[str]:
         return [e["kind"] for e in self.events]
@@ -602,6 +606,33 @@ def test_paused_on_the_dashboard():
     assert len(sim.sent) == 2  # step 1, the flying change; nothing after the pause
     assert sim.direction == "stopped" and abs(sim.angle - 355.5) < 0.05  # stopped by step 2's service stop
     assert "paused" in store.kinds() and store.runs[1]["outcome"] == "paused"
+
+
+def test_pause_all_automation_pauses_a_running_program():
+    sim = Sim()
+    store, eng = setup(sim)
+
+    def pause_all():
+        store.paused = (True, "Alex Rivera")
+
+    go(run_for(sim, eng, 20, {4.0: pause_all}))
+    assert len(sim.sent) == 2  # step 1, the flying change; nothing after the pause
+    assert sim.direction == "stopped" and abs(sim.angle - 355.5) < 0.05  # stopped by step 2's service stop
+    assert store.programs[1]["state"] == "paused" and store.runs[1]["outcome"] == "paused"
+    ev = [e for e in store.events if e["kind"] == "automation-paused"]
+    assert len(ev) == 1 and ev[0]["alert"] and "Alex Rivera" in ev[0]["message"]
+
+
+def test_pause_all_automation_starts_nothing_until_lifted():
+    sim = Sim()
+    store, eng = setup(sim)
+    store.paused = (True, None)
+    go(run_for(sim, eng, 2))
+    assert not sim.sent and store.programs[1]["state"] == "armed" and not store.runs  # waits, armed
+    assert store.beats > 0  # still checks in
+    store.paused = (False, None)
+    go(run_for(sim, eng, 1))
+    assert sim.sent and store.programs[1]["state"] == "running"  # armed programs carry on once lifted
 
 
 def test_failed_sends_retry_then_pause():
