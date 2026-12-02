@@ -194,6 +194,16 @@ with the pivot running wet:
 - any command that leaves the pivot stopped or dry, programs' included, turns it off, and the
   preview says so.
 
+## Searching FieldNET's app code
+
+`fieldnet_app_search(pattern)` (read only) searches FieldNET's own web app code, the public
+JavaScript behind app.myfieldnet.com, for a word or regular expression. It returns the code around
+each match, up to 30.
+
+It's for finding where a setting on FieldNET's screens comes from before this server reads it. For
+example, `designed.?flow` finds the pivot's Designed Flow. The code is read at most every 6
+hours, the same copy `pivot_raw` uses.
+
 ## Fresh readings (polling)
 
 FieldNET only updates a pivot's position and status when the panel reports in,
