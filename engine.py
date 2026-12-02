@@ -319,6 +319,16 @@ def is_shuttle(prog: Program) -> bool:
     return (prog.settings or {}).get("kind") == "shuttle"
 
 
+def starts_now(prog: Program) -> bool:
+    """Started from a pivot page (a shuttle, or a program written as a list of steps): it runs as soon
+    as it's armed, worked out from the pivot's position then, and never waits for the pivot to start."""
+    return (prog.settings or {}).get("kind") in ("shuttle", "steps")
+
+
+def kind_word(prog: Program) -> str:
+    return {"shuttle": "shuttle", "steps": "program"}.get((prog.settings or {}).get("kind"), "program")
+
+
 def shuttle_start(p: dict[str, Any] | None, name: str) -> tuple[bool, str]:
     """Can a shuttle start this pivot now? (True, why) or (False, why not). A shuttle never waits."""
     if p is None:
@@ -724,12 +734,12 @@ class Engine:
             by_id = {str(p.get("id")): p for p in await self.pivots()}
             for prog in armed:
                 p = by_id.get(prog.pivot_id)
-                if is_shuttle(prog):
+                if starts_now(prog):
                     ok, why = shuttle_start(p, prog.pivot_name)
                     if not ok:
                         await self.store.set_program(prog.id, "paused", f"couldn't start: {why}")
-                        await self._log(prog, "start-failed", f"{prog.name} couldn't start: {why}. The shuttle is paused; "
-                                        "start it again when the pivot is ready.", alert=True)
+                        await self._log(prog, "start-failed", f"{prog.name} couldn't start: {why}. The {kind_word(prog)} is "
+                                        "paused; start it again when the pivot is ready.", alert=True)
                         continue
                     if await self.start(prog, why, p):
                         wake = min(wake, 60.0)
@@ -758,10 +768,10 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             n = self.start_failures.get(prog.id, 0) + 1
             self.start_failures[prog.id] = n
-            if is_shuttle(prog):  # e.g. the pivot is off the strip: retrying won't help, and it must not start later
+            if starts_now(prog):  # e.g. the pivot is off the strip: retrying won't help, and it must not start later
                 self.start_failures.pop(prog.id, None)
                 await self.store.set_program(prog.id, "paused", f"couldn't start: {e}")
-                await self._log(prog, "start-failed", f"{prog.name} couldn't start: {e} The shuttle is paused.", alert=True)
+                await self._log(prog, "start-failed", f"{prog.name} couldn't start: {e} The {kind_word(prog)} is paused.", alert=True)
                 return None
             if n >= 3:
                 await self.store.set_program(prog.id, "paused", f"couldn't work out the plan: {e}")
@@ -778,7 +788,7 @@ class Engine:
             await self._log(prog, "nothing-to-do", f"{prog.pivot_name} {why}, but the field is already even "
                             "(nothing to do). The program is finished.", alert=True)
             return None
-        why_not = None if is_shuttle(prog) else needs_reapproval(plan, prog.approved, float(prog.settings.get("maxDepthIn", 0.3)))
+        why_not = None if starts_now(prog) else needs_reapproval(plan, prog.approved, float(prog.settings.get("maxDepthIn", 0.3)))
         if why_not:
             await self.store.set_program(prog.id, "paused", f"needs a new approval: {why_not}")
             await self._log(prog, "needs-approval", f"{prog.pivot_name} {why}, but the plan worked out now is bigger than "
@@ -789,7 +799,10 @@ class Engine:
         if not run:
             return None
         self.seen_idle.discard(prog.id)
-        if is_shuttle(prog):
+        if (prog.settings or {}).get("kind") == "steps":
+            summary = (f"{len(plan['steps'])} step{'' if len(plan['steps']) == 1 else 's'}, about "
+                       f"{plan.get('total_hours', 0):.1f} h, ending at {fmt_deg(plan['steps'][-1]['end_deg'])}")
+        elif is_shuttle(prog):
             sh = plan.get("shuttle") or {}
             how_many = "left on" if sh.get("leave_on") else f"{len(plan['steps'])} pass{'' if len(plan['steps']) == 1 else 'es'}"
             summary = (f"back and forth between {fmt_deg(sh.get('from_deg'))} and {fmt_deg(sh.get('to_deg'))}, {how_many}"
@@ -802,10 +815,10 @@ class Engine:
                         alert=True, angle=(p or {}).get("pivot_angle"), detail={"plan": _plan_summary(plan)})
         ok = await self.send(run, 0, f"Step 1: {describe_step(plan['steps'][0])}.", "would-step" if practice else "step",
                              (p or {}).get("pivot_angle"))
-        if practice and is_shuttle(prog) and ok:
+        if practice and starts_now(prog) and ok:
             # Practice can't follow a pivot it never starts: pass 1 was checked with FieldNET; that's the practice.
             await self.store.end_run(run, "practice", "finished", "practice run ended")
-            await self._log(run, "practice-done", f"Practice: {prog.name} was worked out and pass 1 checked with FieldNET; "
+            await self._log(run, "practice-done", f"Practice: {prog.name} was worked out and step 1 checked with FieldNET; "
                             "nothing was sent. Start it live to run it.", alert=True)
         return run
 

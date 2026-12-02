@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 
+import programs as P
 from programs import FieldProfile, PivotState, Wedge, arc_contains, cw, degrees_to_go, has_passed, norm, plan_even_up
 
 # W-26: 0.19"/pass at 75% → 0.1425" at 100%; 13.4 hr/circle at 75% → 10.05 hr at 100%.
@@ -289,6 +290,50 @@ def test_shuttle_refuses_what_it_cant_do():
             continue
         raise AssertionError(f"should have refused {kw} at {angle} x{passes}")
     assert _shuttle(201.5, 1)["steps"][0]["end_deg"] == 100.0  # within 2° of a stop counts as at it
+
+
+
+def test_steps_run_in_order_from_where_the_pivot_is():
+    # 10 h circle at full speed, 0.14" at full speed.
+    plan = P.plan_steps([
+        {"direction": "forward", "water_on": True, "depth_in": 0.5, "end_deg": 180},
+        {"direction": "forward", "water_on": False, "end_deg": 270},
+        {"direction": "reverse", "water_on": True, "depth_in": 0.28, "end_deg": 90},
+    ], 90.0, 0.14, 10.0)
+    s = plan["steps"]
+    assert [x["start_deg"] for x in s] == [90.0, 180.0, 270.0] and [x["end_deg"] for x in s] == [180.0, 270.0, 90.0]
+    assert [x["arc_deg"] for x in s] == [90.0, 90.0, 180.0]
+    assert s[0]["speed_pct"] == 28.0 and s[1]["speed_pct"] == 100.0 and s[2]["speed_pct"] == 50.0
+    assert abs(s[0]["hours"] - 2.5 / 0.28) < 0.02 and s[1]["hours"] == 2.5 and s[2]["hours"] == 10.0
+    assert [x["transition"] for x in s] == ["flying", "stop", "end"]  # same way: on the move; turning round: stops
+    assert all(x["service_stop_deg"] == x["end_deg"] for x in s)
+    assert plan["kind"] == "steps" and abs(plan["total_hours"] - sum(x["hours"] for x in s)) < 0.05
+    assert any("last step is wet" in n for n in plan["notes"])
+
+
+def test_steps_full_circle_and_wrapping_round_north():
+    plan = P.plan_steps([{"direction": "forward", "water_on": True, "depth_in": 0.14, "full_circle": True},
+                         {"direction": "reverse", "water_on": False, "end_deg": 300}], 10.0, 0.14, 10.0)
+    s = plan["steps"]
+    assert s[0]["arc_deg"] == 360.0 and s[0]["end_deg"] == 10.0 and s[0]["hours"] == 10.0
+    assert s[1]["arc_deg"] == 70.0  # reverse from 10° back past north to 300°
+
+
+def test_steps_refuse_what_they_cant_do():
+    def refused(steps, angle=0.0):
+        try:
+            P.plan_steps(steps, angle, 0.14, 10.0)
+        except ValueError as e:
+            return str(e)
+        raise AssertionError("should have been refused")
+
+    assert "at least one" in refused([])
+    assert "forward or reverse" in refused([{"direction": "sideways", "end_deg": 90}])
+    assert "less than this pivot puts on" in refused([{"direction": "forward", "water_on": True, "depth_in": 0.1, "end_deg": 90}])
+    assert "how much" in refused([{"direction": "forward", "water_on": True, "end_deg": 90}])
+    assert "ends where it starts" in refused([{"direction": "forward", "end_deg": 0.2}])
+    assert "where it ends" in refused([{"direction": "forward"}])
+    assert "at most" in refused([{"direction": "forward", "end_deg": 10 * (i % 30) + 5} for i in range(60)])
 
 
 if __name__ == "__main__":
