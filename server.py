@@ -653,10 +653,7 @@ _app_code: dict[str, Any] = {"at": 0.0, "out": None}
 # The app's JavaScript as last read (url, text), for fieldnet_app_search. Kept with _app_code (6 hours).
 _app_js: dict[str, Any] = {"at": 0.0, "files": []}
 # Searched in the app code on every pivot_raw (fieldnet_app_search does any other).
-RAW_SEARCHES = (r"designed.?flow", r"pivot-control-[a-z0-9-]+")
-# Live message types that may carry a pivot's panel settings (Designed Flow): pivot_raw subscribes to each
-# (subscribing sends nothing to the panel) and reports what comes back.
-SETTINGS_EVENTS = ("pivot-control-settings", "pivot-control-settings-status", "pivot-settings", "settings")
+RAW_SEARCHES = (r"designed.?flow",)
 
 
 def _script_urls(text: str, base: str, root: str | None = None) -> list[str]:
@@ -819,22 +816,14 @@ async def pivot_raw(pivot: str) -> dict[str, Any]:
                 out["endgun_status"] = msg["payload"] if msg else None
             except Exception as e:  # noqa: BLE001
                 out["endgun_status_error"] = f"{type(e).__name__}: {e}"
-            # The panel settings FieldNET's Settings screen shows (Designed Flow…): which message carries them.
-            probe: dict[str, Any] = {}
-            for kind in SETTINGS_EVENTS:
-                try:
-                    await ws.send(json.dumps({"command_type": "subscribe", "id": eid, "event_type": kind}))
-                    seen: list[dict[str, Any]] = []
-
-                    def _keep(m: dict[str, Any], kind: str = kind, seen: list = seen) -> bool:
-                        if m.get("event_type") not in ("pivot-status", "endgun-status"):
-                            seen.append({"event_type": m.get("event_type"), "payload": json.dumps(m.get("payload"))[:3000]})
-                        return m.get("event_type") == kind
-                    await ws_wait(ws, _keep, 5.0)
-                    probe[kind] = seen[:4]
-                except Exception as e:  # noqa: BLE001
-                    probe[kind] = f"{type(e).__name__}: {e}"
-            out["settings_probe"] = probe
+            # The panel settings FieldNET's Settings screen shows (Designed Flow in L/s, run time…).
+            try:
+                await ws.send(json.dumps({"command_type": "subscribe", "id": eid, "event_type": SETTINGS_EVENT}))
+                msg = await ws_wait(ws, lambda m: m.get("event_type") == SETTINGS_EVENT
+                                    and ((m.get("payload") or {}).get("id") in (eid, None)), 6.0)
+                out["settings"] = msg["payload"] if msg else None
+            except Exception as e:  # noqa: BLE001
+                out["settings_error"] = f"{type(e).__name__}: {e}"
         finally:
             await ws.close()
     except Exception as e:  # noqa: BLE001
@@ -1592,8 +1581,31 @@ PIVOT_LOG = _pivotlog.from_env(os.environ.get("PUMPGROUPS_DB_URL", ""), _pivot_s
 import collectors as _collectors  # noqa: E402
 
 # The history the dashboard keeps (collectors.py). water_report is defined further down: looked up when it runs.
+SETTINGS_EVENT = "pivot-control-settings"  # the panel settings FieldNET's Settings screen shows (Designed Flow…)
+
+
+async def panel_settings(ids: list[str], timeout: float = 6.0) -> dict[str, dict[str, Any]]:
+    """Each pivot's panel settings (subscribing only: nothing is sent to a panel), in one websocket. A pivot
+    FieldNET has none for is left out."""
+    out: dict[str, dict[str, Any]] = {}
+    ws = await ws_session()
+    try:
+        for eid in ids:
+            try:
+                await ws.send(json.dumps({"command_type": "subscribe", "id": eid, "event_type": SETTINGS_EVENT}))
+                msg = await ws_wait(ws, lambda m, eid=eid: m.get("event_type") == SETTINGS_EVENT
+                                    and (m.get("payload") or {}).get("id") == eid, timeout)
+                if msg and isinstance(msg.get("payload"), dict):
+                    out[eid] = msg["payload"]
+            except Exception as e:  # noqa: BLE001
+                print(f"SETTINGS {eid}: {type(e).__name__}: {e}", flush=True)
+    finally:
+        await ws.close()
+    return out
+
+
 COLLECTORS = _collectors.from_env(os.environ.get("PUMPGROUPS_DB_URL", ""), _pivot_summaries,
-                                  lambda start, end: water_report(start, end), TZ)
+                                  lambda start, end: water_report(start, end), TZ, settings=panel_settings)
 
 
 # ---------------------------------------------------------------------------

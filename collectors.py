@@ -10,6 +10,11 @@ with a health row the dashboard's Admin › Connections page shows.
                   speed, depth, pressure and contact, from the same cached
                   FieldNET list the pivot log reads (no extra calls).
                   Kept KEEP_DAYS.
+  * pivot_settings every SETTINGS_S: each pivot's panel settings as FieldNET's
+                  Settings screen shows them (the live message
+                  pivot-control-settings): Designed Flow in gal/min, full run time,
+                  wetted length and the minimum application at 100%. The
+                  dashboard adds up Designed Flow for a pump group's demand.
   * water_day     every WATER_S: one day's hours run and applied depth per pivot
                   (server.water_report). It reads the newest day that needs it:
                   never read, or read before FieldNET had finished with it
@@ -39,6 +44,10 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Protocol
 
 STATUS_S = 600
+SETTINGS_S = 12 * 3600
+GPM_PER_LPS = 15.850323  # FieldNET keeps flow in litres a second
+FT_PER_M = 3.28084
+IN_PER_M = 39.3700787
 WATER_S = 3600
 CATCHUP_S = 900
 TICK_S = 60
@@ -49,6 +58,7 @@ MISSING_RETRY_S = 600
 
 PivotsFn = Callable[[], Awaitable[list[dict[str, Any]]]]
 WaterFn = Callable[[date, date], Awaitable[dict[str, Any]]]
+SettingsFn = Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]]
 
 
 def _num(v: Any) -> float | None:
@@ -67,6 +77,20 @@ def status_row(p: dict[str, Any]) -> tuple[Any, ...] | None:
     direction = status.split("-")[0] if status.startswith(("forward", "reverse")) else "stopped"
     return (str(p["id"]), status, direction, bool(p.get("water_on")), str(p.get("online") or "").lower() or None,
             _num(p.get("angle_deg")), _num(p.get("speed_pct")), _num(p.get("depth_in")), _num(p.get("pressure_psi")))
+
+
+def settings_row(pivot_id: str, name: str, s: dict[str, Any]) -> tuple[Any, ...]:
+    """(pivot_id, name, designed_gpm, full_run_min, length_wet_ft, min_application_in) from a
+    pivot-control-settings payload (SI units: L/s, seconds, metres). None where it's not set."""
+    def scaled(key: str, factor: float, digits: int) -> float | None:
+        v = s.get(key)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return round(v * factor, digits) if v > 0 else None
+    return (pivot_id, name, scaled("designed_flow", GPM_PER_LPS, 1), scaled("run_time_100_percent", 1 / 60, 1),
+            scaled("system_length_wet", FT_PER_M, 1), scaled("min_application_100_percent", IN_PER_M, 3))
 
 
 def water_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
@@ -109,6 +133,7 @@ class Store(Protocol):
     async def water_read(self, since: date) -> dict[date, datetime]: ...
     async def save_water(self, day: date, rows: list[tuple[Any, ...]]) -> None: ...
     async def health(self, name: str, every_s: int, rows: int | None, error: str | None) -> None: ...
+    async def save_settings(self, rows: list[tuple[Any, ...]]) -> None: ...
 
 
 class PgStore:
@@ -149,6 +174,14 @@ class PgStore:
                 "acres = EXCLUDED.acres, acre_in = EXCLUDED.acre_in, read_at = now()",
                 [(day, *r) for r in rows])
 
+    async def save_settings(self, rows: list[tuple[Any, ...]]) -> None:
+        db = await self.pool()
+        await db.executemany(
+            "INSERT INTO pumpgroups.pivot_setting (pivot_id, pivot_name, designed_gpm, full_run_min, length_wet_ft, min_application_in, read_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6, now()) ON CONFLICT (pivot_id) DO UPDATE SET pivot_name = EXCLUDED.pivot_name, "
+            "designed_gpm = EXCLUDED.designed_gpm, full_run_min = EXCLUDED.full_run_min, length_wet_ft = EXCLUDED.length_wet_ft, "
+            "min_application_in = EXCLUDED.min_application_in, read_at = now()", rows)
+
     async def health(self, name: str, every_s: int, rows: int | None, error: str | None) -> None:
         db = await self.pool()
         if error is None:
@@ -165,10 +198,11 @@ class PgStore:
 
 class Collectors:
     def __init__(self, store: Store, pivots: PivotsFn, water: WaterFn, tz: Any = timezone.utc,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, settings: SettingsFn | None = None) -> None:
         self.store = store
         self.pivots = pivots
         self.water = water
+        self.settings_fn = settings
         self.tz = tz
         self.clock = clock
         self.last: dict[str, float] = {}
@@ -212,14 +246,24 @@ class Collectors:
             await self.store.save_water(day, rows)
         return len(rows)
 
+    async def settings(self) -> int:
+        pivots = [(str(p["id"]), str(p.get("name") or p["id"])) for p in await self.pivots() if p.get("id")]
+        got = await self.settings_fn([pid for pid, _ in pivots]) if self.settings_fn else {}
+        rows = [settings_row(pid, name, got[pid]) for pid, name in pivots if pid in got]
+        if rows:
+            await self.store.save_settings(rows)
+        return len(rows)
+
     async def tick(self) -> None:
         if self.due("pivot_status", STATUS_S):
             await self._run("pivot_status", STATUS_S, self.status)
+        if self.settings_fn and self.due("pivot_settings", SETTINGS_S):
+            await self._run("pivot_settings", SETTINGS_S, self.settings)
         if self.due("water_day", self.water_every):
             await self._run("water_day", WATER_S, self.water_day)
 
     async def run_forever(self) -> None:
-        print(f"Collectors: pivot status every {STATUS_S // 60} min, water per day every {WATER_S // 60} min.", flush=True)
+        print(f"Collectors: pivot status every {STATUS_S // 60} min, panel settings every {SETTINGS_S // 3600} h, water per day every {WATER_S // 60} min.", flush=True)
         missing_said = False
         while True:
             wait = TICK_S
@@ -239,11 +283,11 @@ class Collectors:
             await asyncio.sleep(wait)
 
 
-def from_env(db_url: str, pivots: PivotsFn, water: WaterFn, tz: Any) -> Collectors | None:
+def from_env(db_url: str, pivots: PivotsFn, water: WaterFn, tz: Any, settings: SettingsFn | None = None) -> Collectors | None:
     if not db_url or os.environ.get("COLLECTORS_ENABLED", "1").strip() in ("0", "false", "no", "off"):
         return None
-    return Collectors(PgStore(db_url), pivots, water, tz)
+    return Collectors(PgStore(db_url), pivots, water, tz, settings=settings)
 
 
-__all__ = ["Collectors", "PgStore", "status_row", "water_rows", "day_to_read", "season_start", "from_env", "STATUS_S", "WATER_S", "CATCHUP_S",
+__all__ = ["Collectors", "PgStore", "status_row", "settings_row", "SETTINGS_S", "GPM_PER_LPS", "water_rows", "day_to_read", "season_start", "from_env", "STATUS_S", "WATER_S", "CATCHUP_S",
            "BACKFILL_DAYS", "SETTLE_H", "KEEP_DAYS"]
