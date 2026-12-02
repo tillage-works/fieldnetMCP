@@ -435,9 +435,11 @@ With `PUMPGROUPS_DB_URL` set, the server also keeps history in the dashboard's d
 - **Water per day** (`pumpgroups.water_day`), every hour.
   - **What:** each pivot's hours run and applied depth for one farm day, as the Water report
     works them out.
-  - **Which day:** the newest of the last 14 days that was never read, or was read before
-    FieldNET had settled it (36 hours after the day ends). So a new install fills two weeks
-    within a day, and each day is read once more after it settles.
+  - **Which day:** the newest day back to the season's start (April 1) that was never read,
+    or was read before FieldNET had settled it (36 hours after the day ends). So a new install
+    fills the last two weeks within a day, and each day is read once more after it settles.
+  - **Filling in the season:** older days are read every 15 minutes instead of hourly, so a
+    whole season comes in over a few days. Then it's back to hourly.
   - **When FieldNET can't give a pivot's numbers,** that pivot is left out, and the day is
     read again.
 - **The tables** come from the dashboard's migration 002, which runs at its deploy. Until then

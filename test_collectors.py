@@ -6,8 +6,8 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 
-from collectors import (BACKFILL_DAYS, SETTLE_H, STATUS_S, WATER_S, Collectors, day_to_read, status_row,
-                        water_rows)
+from collectors import (BACKFILL_DAYS, CATCHUP_S, SETTLE_H, STATUS_S, WATER_S, Collectors, day_to_read,
+                        season_start, status_row, water_rows)
 
 UTC = timezone.utc
 
@@ -49,6 +49,18 @@ def test_day_to_read_newest_first_then_settles():
     gap = dict(settled)
     del gap[today - timedelta(days=9)]
     assert day_to_read(today, gap, now) == today - timedelta(days=9)  # a missing day is filled
+
+
+def test_the_season_and_filling_it_in():
+    assert season_start(date(2026, 7, 15)) == date(2026, 4, 1)
+    assert season_start(date(2027, 2, 1)) == date(2026, 4, 1), "before April: last year's season"
+    today = date(2026, 7, 15)
+    now = at(today, 9)
+    settled = {today - timedelta(days=k): at(today - timedelta(days=k - 3), 0) for k in range(1, BACKFILL_DAYS + 1)}
+    settled[today - timedelta(days=1)] = at(today, 1)  # yesterday early, not settled yet: left
+    assert day_to_read(today, settled, now) is None, "the last two weeks are done"
+    assert day_to_read(today, settled, now, date(2026, 4, 1)) == today - timedelta(days=BACKFILL_DAYS + 1), "then older, newest first"
+    assert day_to_read(today, settled, now, today - timedelta(days=BACKFILL_DAYS)) is None
 
 
 class MemStore:
@@ -103,6 +115,13 @@ def test_a_pass_stores_status_and_one_day_of_water():
         clock[0] += WATER_S
         await c.tick()
         assert len(store.status) == 4 and asked[-1] == date(2026, 7, 13)  # next: the day before
+        assert c.water_every == WATER_S  # still in the last two weeks: hourly
+        # Two weeks in, it's filling in the season: the next day comes sooner.
+        for d in range(1, BACKFILL_DAYS + 1):
+            store.read[date(2026, 7, 15) - timedelta(days=d)] = store.now
+        clock[0] += WATER_S
+        await c.tick()
+        assert asked[-1] == date(2026, 7, 15) - timedelta(days=BACKFILL_DAYS + 1) and c.water_every == CATCHUP_S
 
     asyncio.run(go())
 
