@@ -6,8 +6,8 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 
-from collectors import (BACKFILL_DAYS, CATCHUP_S, SETTLE_H, STATUS_S, WATER_S, Collectors, day_to_read,
-                        season_start, status_row, water_rows)
+from collectors import (BACKFILL_DAYS, CATCHUP_S, SETTINGS_S, SETTLE_H, STATUS_S, WATER_S, Collectors, day_to_read,
+                        season_start, settings_row, status_row, water_rows)
 
 UTC = timezone.utc
 
@@ -63,6 +63,14 @@ def test_the_season_and_filling_it_in():
     assert day_to_read(today, settled, now, today - timedelta(days=BACKFILL_DAYS)) is None
 
 
+def test_settings_row_turns_fieldnet_units_into_the_screen_s():
+    # W-26 as FieldNET sends it; its Settings screen says 454.9 gal/min, 603 min, 982.9 ft, 0.14 in.
+    w26 = {"id": "w26", "designed_flow": 28.70058512055089, "run_time_100_percent": 36180.0,
+           "system_length_wet": 299.59999999880165, "min_application_100_percent": 0.003600001944}
+    assert settings_row("w26", "W-26", w26) == ("w26", "W-26", 454.9, 603.0, 982.9, 0.142)
+    assert settings_row("x", "X", {"designed_flow": 0, "run_time_100_percent": None})[2:] == (None, None, None, None)
+
+
 class MemStore:
     def __init__(self):
         self.status: list[tuple] = []
@@ -71,6 +79,7 @@ class MemStore:
         self.health_rows: dict[str, tuple] = {}
         self.pruned = 0
         self.now = at(date(2026, 7, 15), 9)
+        self.settings: list[tuple] = []
 
     async def save_status(self, rows):
         self.status.extend(rows)
@@ -88,6 +97,9 @@ class MemStore:
 
     async def health(self, name, every_s, rows, error):
         self.health_rows[name] = (every_s, rows, error)
+
+    async def save_settings(self, rows):
+        self.settings.extend(rows)
 
 
 def test_a_pass_stores_status_and_one_day_of_water():
@@ -122,6 +134,36 @@ def test_a_pass_stores_status_and_one_day_of_water():
         clock[0] += WATER_S
         await c.tick()
         assert asked[-1] == date(2026, 7, 15) - timedelta(days=BACKFILL_DAYS + 1) and c.water_every == CATCHUP_S
+
+    asyncio.run(go())
+
+
+def test_panel_settings_are_read_twice_a_day():
+    async def go():
+        store = MemStore()
+        clock = [store.now.timestamp()]
+        asked = []
+
+        async def pivots():
+            return [{"id": "a", "name": "M-1"}, {"id": "b", "name": "M-2"}]
+
+        async def water(start, end):
+            return {"pivots": []}
+
+        async def settings(ids):
+            asked.append(list(ids))
+            return {"a": {"designed_flow": 10}}  # M-2 has none: left out
+
+        c = Collectors(store, pivots, water, UTC, clock=lambda: clock[0], settings=settings)
+        await c.tick()
+        assert asked == [["a", "b"]] and store.settings == [("a", "M-1", 158.5, None, None, None)]
+        assert store.health_rows["pivot_settings"] == (SETTINGS_S, 1, None)
+        clock[0] += SETTINGS_S - 60
+        await c.tick()
+        assert len(asked) == 1
+        clock[0] += 120
+        await c.tick()
+        assert len(asked) == 2
 
     asyncio.run(go())
 

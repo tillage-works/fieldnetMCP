@@ -452,6 +452,12 @@ With `PUMPGROUPS_DB_URL` set, the server also keeps history in the dashboard's d
     whole season comes in over a few days. Then it's back to hourly.
   - **When FieldNET can't give a pivot's numbers,** that pivot is left out, and the day is
     read again.
+- **Panel settings** twice a day (`pumpgroups.pivot_setting`, migration 006): each pivot's
+  settings as FieldNET's Settings screen shows them, from the live message
+  `pivot-control-settings`. Subscribing sends nothing to a panel.
+  - **What:** Designed Flow in gal/min (FieldNET keeps L/s), full run time at 100%, wetted
+    length, and the minimum application at 100%.
+  - **Used for:** each pump group's water demand on the dashboard.
 - **The tables** come from the dashboard's migration 002, which runs at its deploy. Until then
   the collectors say so once and look again every 10 minutes.
 - **Turning them off:** `COLLECTORS_ENABLED=0`.
