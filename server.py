@@ -653,7 +653,10 @@ _app_code: dict[str, Any] = {"at": 0.0, "out": None}
 # The app's JavaScript as last read (url, text), for fieldnet_app_search. Kept with _app_code (6 hours).
 _app_js: dict[str, Any] = {"at": 0.0, "files": []}
 # Searched in the app code on every pivot_raw (fieldnet_app_search does any other).
-RAW_SEARCHES = (r"designed.?flow",)
+RAW_SEARCHES = (r"designed.?flow", r"pivot-control-[a-z0-9-]+")
+# Live message types that may carry a pivot's panel settings (Designed Flow): pivot_raw subscribes to each
+# (subscribing sends nothing to the panel) and reports what comes back.
+SETTINGS_EVENTS = ("pivot-control-settings", "pivot-control-settings-status", "pivot-settings", "settings")
 
 
 def _script_urls(text: str, base: str, root: str | None = None) -> list[str]:
@@ -816,6 +819,22 @@ async def pivot_raw(pivot: str) -> dict[str, Any]:
                 out["endgun_status"] = msg["payload"] if msg else None
             except Exception as e:  # noqa: BLE001
                 out["endgun_status_error"] = f"{type(e).__name__}: {e}"
+            # The panel settings FieldNET's Settings screen shows (Designed Flow…): which message carries them.
+            probe: dict[str, Any] = {}
+            for kind in SETTINGS_EVENTS:
+                try:
+                    await ws.send(json.dumps({"command_type": "subscribe", "id": eid, "event_type": kind}))
+                    seen: list[dict[str, Any]] = []
+
+                    def _keep(m: dict[str, Any], kind: str = kind, seen: list = seen) -> bool:
+                        if m.get("event_type") not in ("pivot-status", "endgun-status"):
+                            seen.append({"event_type": m.get("event_type"), "payload": json.dumps(m.get("payload"))[:3000]})
+                        return m.get("event_type") == kind
+                    await ws_wait(ws, _keep, 5.0)
+                    probe[kind] = seen[:4]
+                except Exception as e:  # noqa: BLE001
+                    probe[kind] = f"{type(e).__name__}: {e}"
+            out["settings_probe"] = probe
         finally:
             await ws.close()
     except Exception as e:  # noqa: BLE001
