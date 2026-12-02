@@ -412,6 +412,10 @@ the watcher, to every subscribed phone that can see Irrigation:
 - Programs and pump groups alert on their own commands themselves.
 - Unsent alerts are nudged again every ~15 minutes for a day, in case the dashboard was
   asleep or deploying.
+- **Handing on:** when the dashboard sends a high alert to only some people (their blocks and
+  quiet hours), it sets `hand_on_at`. Once that time comes, the next check nudges the dashboard,
+  and the dashboard hands the alert on to everyone unless someone has said "Seen it". Before the
+  dashboard's database update there's nothing to hand on.
 - Alerts need the `alert_kind` and `notified_at` columns: re-run the dashboard's
   `npm run create-pumpgroups-db`. Until then the log says it needs the update and pauses.
   Nothing is lost: changes made meanwhile are logged once it's back.

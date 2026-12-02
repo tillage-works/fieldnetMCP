@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from pivotlog import (ALERT_COOLDOWN_S, COMMAND_WINDOW_S, NOT_TAKEN_S, Command, PivotLog, command_text, compare,
+from pivotlog import (ALERT_COOLDOWN_S, COMMAND_WINDOW_S, NOT_TAKEN_S, RENUDGE_TICKS, Command, PivotLog, command_text, compare,
                       expected_from, mark_alerts, outcome_for, snap, still_not_taken, worth_saving)
 
 NOW = 1_762_538_400.0  # 2025-11-07 18:00 UTC
@@ -190,6 +190,7 @@ class MemStore:
         self.saves = 0
         self.beats = 0
         self.programs: dict[str, str] = {}
+        self.due = 0
 
     async def seen(self):
         return {k: dict(v) for k, v in self.snaps.items()}
@@ -235,6 +236,9 @@ class MemStore:
 
     async def unsent_alerts(self):
         return sum(1 for r in self.rows if r.get("alert"))
+
+    async def hand_ons_due(self):
+        return self.due
 
     async def program_name(self, pivot_id):
         return self.programs.get(pivot_id)
@@ -425,6 +429,27 @@ def test_change_not_taken_alerts_once():
         clock[0] += NOT_TAKEN_S + 60
         await log.tick()
         assert store.rows[b - 1]["seen"] and store.rows[b - 1]["alert"] is None
+
+    asyncio.run(go())
+
+
+def test_nudges_when_an_alert_is_due_to_be_handed_on():
+    async def go():
+        store = MemStore()
+        nudges = []
+
+        async def notify():
+            nudges.append(1)
+
+        log = PivotLog(store, lambda: [], 150, notify=notify)
+        assert not await log.nudge(1)  # nothing due, nothing unsent
+        store.due = 1
+        assert await log.nudge(1) and len(nudges) == 1  # a hand-on: straight away, not every ~15 minutes
+        store.due = 0
+        store.rows.append({"alert": "fault"})
+        assert not await log.nudge(1)  # unsent alerts wait for the re-nudge
+        assert await log.nudge(RENUDGE_TICKS) and len(nudges) == 2
+        assert not await PivotLog(store, lambda: [], 150).nudge(RENUDGE_TICKS)  # no dashboard to nudge
 
     asyncio.run(go())
 

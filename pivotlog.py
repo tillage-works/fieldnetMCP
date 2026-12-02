@@ -383,6 +383,8 @@ class Store(Protocol):
     async def flag_alert(self, entry_id: int, kind: str) -> None: ...
     async def unsent_alerts(self) -> int: ...
 
+    async def hand_ons_due(self) -> int: ...
+
 
 class PgStore:
     def __init__(self, db_url: str) -> None:
@@ -482,6 +484,18 @@ class PgStore:
         db = await self.pool()
         return await db.fetchval("SELECT count(*) FROM pumpgroups.pivot_log WHERE alert_kind IS NOT NULL "
                                  "AND notified_at IS NULL AND at > now() - interval '1 day'")
+
+    async def hand_ons_due(self) -> int:
+        """High alerts the dashboard sent to only some people, whose hand-on time has come (it sets
+        hand_on_at; it decides whether to hand each on). 0 before the dashboard's database update."""
+        db = await self.pool()
+        try:
+            return await db.fetchval("SELECT count(*) FROM pumpgroups.pivot_log WHERE hand_on_at <= now() "
+                                     "AND handed_on_at IS NULL AND at > now() - interval '1 day'")
+        except Exception as e:  # noqa: BLE001
+            if "does not exist" in str(e):
+                return 0
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +603,16 @@ class PivotLog:
             print(f"PIVOTLOG couldn't record a command for {pivot_name}: {type(e).__name__}: {e}", flush=True)
             return None
 
+    async def nudge(self, ticks: int) -> bool:
+        """After a check: nudge the dashboard when an alert is due to be handed on (every check), or
+        alerts are still unsent (every ~15 minutes: it was asleep or deploying last time)."""
+        if not self.notify:
+            return False
+        if await self.store.hand_ons_due() or (ticks % RENUDGE_TICKS == 0 and await self.store.unsent_alerts()):
+            await self.notify()
+            return True
+        return False
+
     async def run_forever(self) -> None:
         print(f"Pivot log watching every pivot every {self.interval_s}s.", flush=True)
         missing_said = False
@@ -599,8 +623,7 @@ class PivotLog:
                 await self.tick()
                 missing_said = False
                 ticks += 1
-                if self.notify and ticks % RENUDGE_TICKS == 0 and await self.store.unsent_alerts():
-                    await self.notify()  # the dashboard was asleep or deploying last time
+                await self.nudge(ticks)
             except Exception as e:  # noqa: BLE001
                 if "does not exist" in str(e):
                     if not missing_said:
