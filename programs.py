@@ -484,5 +484,79 @@ def plan_shuttle(from_deg: float, to_deg: float, angle_deg: float, passes: int |
     }
 
 
-__all__ = ["Wedge", "FieldProfile", "PivotState", "plan_even_up", "plan_shuttle", "DEFAULT_MAX_DEPTH_IN", "norm", "cw",
+
+STEPS_MAX = 50  # steps in one program
+STEP_MIN_ARC_DEG = 0.5  # a step shorter than this has nowhere to go
+
+
+def plan_steps(steps_in: list[dict[str, Any]], angle_deg: float, depth_full_in: float,
+               circle_hours_full: float) -> dict[str, Any]:
+    """A program written as a plain list of steps, from where the pivot is now.
+
+    Each step: {direction: forward | reverse, water_on, depth_in (wet steps), end_deg} runs from where
+    the step before ended (step 1: the pivot's position) to end_deg that way round, or
+    {..., full_circle: true} for once all the way round. Every step ends at its end angle as a
+    service stop (the engine's rules): a step that carries on the same way changes on the move; one
+    that turns round stops there first; the last one stops there. Wet steps run at depth_in (no less
+    than the pivot puts on at full speed); dry ones at 100%."""
+    if not steps_in:
+        raise ValueError("Add at least one step.")
+    if len(steps_in) > STEPS_MAX:
+        raise ValueError(f"A program has at most {STEPS_MAX} steps.")
+    if circle_hours_full <= 0:
+        raise ValueError("This pivot has no full-circle time, so the steps can't be timed.")
+    steps: list[dict[str, Any]] = []
+    at = norm(angle_deg)
+    elapsed = 0.0
+    for i, s in enumerate(steps_in, start=1):
+        direction = s.get("direction")
+        if direction not in ("forward", "reverse"):
+            raise ValueError(f"Step {i}: say forward or reverse.")
+        water_on = bool(s.get("water_on"))
+        depth = s.get("depth_in")
+        if water_on:
+            if depth is None or depth <= 0:
+                raise ValueError(f"Step {i}: say how much to put on.")
+            if depth < depth_full_in - 0.005:
+                raise ValueError(f'Step {i}: {depth:.2f}" is less than this pivot puts on at full speed ({depth_full_in:.2f}").')
+        clockwise = direction == "forward"
+        if s.get("full_circle"):
+            arc, end = 360.0, at
+        else:
+            if s.get("end_deg") is None:
+                raise ValueError(f"Step {i}: say where it ends, or make it a full circle.")
+            end = norm(float(s["end_deg"]))
+            arc = degrees_to_go(at, end, clockwise)
+            if arc < STEP_MIN_ARC_DEG or arc > 360.0 - STEP_MIN_ARC_DEG:
+                raise ValueError(f"Step {i} ends where it starts ({end:.1f}°). Pick another angle, or make it a full circle.")
+        speed = 1.0 if not water_on else min(1.0, depth_full_in / float(depth))
+        hours = arc * circle_hours_full / 360.0 / speed
+        elapsed += hours
+        steps.append({
+            "id": i, "direction": direction, "water_on": water_on,
+            "depth_in": round(float(depth), 2) if water_on else None, "speed_pct": round(100.0 * speed, 1),
+            "start_deg": round(at, 1), "end_deg": round(end, 1), "arc_deg": round(arc, 1),
+            "hours": round(hours, 2), "transition": "stop", "done_after_hours": round(elapsed, 2),
+            "service_stop_deg": round(end, 1),
+        })
+        at = end
+    for k in range(len(steps) - 1):
+        steps[k]["transition"] = "flying" if steps[k + 1]["direction"] == steps[k]["direction"] else "stop"
+    steps[-1]["transition"] = "end"
+    wet = [st for st in steps if st["water_on"]]
+    notes = [f"{len(steps)} step{'' if len(steps) == 1 else 's'} from {norm(angle_deg):.1f}°, about {elapsed:.1f} h in all, "
+             f"ending at {steps[-1]['end_deg']:.1f}° with the water {'on' if steps[-1]['water_on'] else 'off'} and stopped."]
+    if steps[-1]["water_on"]:
+        notes.append("The last step is wet: the pivot stops there with the water on. Add a dry step to finish dry if you need to.")
+    return {
+        "kind": "steps", "feasible": True, "pivot": "", "position_as_of": None,
+        "start": {"angle_deg": round(norm(angle_deg), 1), "direction": steps[0]["direction"]},
+        "steps": steps, "passes": len(steps), "stops": sum(1 for st in steps if st["transition"] == "stop"),
+        "total_hours": round(elapsed, 2), "depth_at_full_speed_in": round(depth_full_in, 3),
+        "max_depth_per_pass_in": max((st["depth_in"] for st in wet), default=0),
+        "target_in": 0, "tolerance_in": 0, "range_before_in": [0, 0], "spread_before_in": 0, "range_after_in": [0, 0],
+        "spread_after_in": 0, "wedges": [], "notes": notes,
+    }
+
+__all__ = ["Wedge", "FieldProfile", "PivotState", "plan_even_up", "plan_shuttle", "plan_steps", "DEFAULT_MAX_DEPTH_IN", "norm", "cw",
            "arc_contains", "degrees_to_go", "has_passed"]

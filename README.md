@@ -103,6 +103,11 @@ nothing. Body: `{pivot, fromDeg, toDeg, passes (null = leave on), waterOn, depth
 It answers 400 for bad input, 404 for an unknown pivot, 422 when it can't (off the strip, depth
 too light…) and 502 for FieldNET trouble. The engine plans a shuttle the same way when it starts.
 
+`POST /api/plan-steps` (read key) works out a program written as a list of steps, from the pivot's
+position now, and sends nothing. Body: `{pivot, steps: [{direction, waterOn, depthIn, endDeg |
+fullCircle}], poll?}` (1 to 50 steps). It answers like `plan-shuttle`, with the checked settings
+added to the plan.
+
 The dashboard's Irrigation pages read two more, also with the read key, both read only:
 
 - `GET /api/pivots/{id}/live` — everything the panel is set to (direction, water, speed and
@@ -320,6 +325,16 @@ short:
     off. A stop by hand pauses it.
   - **Practice shuttles** check pass 1 with FieldNET and end.
   - **Storage:** a shuttle is saved as kind `custom` with `settings.kind = "shuttle"`.
+- **Step programs** are a list of steps the person writes: each goes forward or reverse, wet at
+  a depth or dry at 100%, to an angle, or once all the way round. Step 1 starts where the pivot
+  is; each step after starts where the one before ended.
+  - **Starting and storage** work like a shuttle: it starts the pivot itself on the engine's next
+    check, worked out again from the pivot's position then (`programs.plan_steps`), and is saved as
+    kind `custom` with `settings.kind = "steps"` (the steps as the dashboard sent them).
+  - **Each step ends at its end angle as its service stop.** A step that carries on the same way
+    changes on the move; one that turns round stops there first; the last one stops there. A wet
+    last step stops with the water on (the preview says so).
+  - **Practice step programs** check step 1 with FieldNET and end.
 
 Positions are only as fresh as the panel's last report, so the engine estimates
 progress from the step's speed and asks the panel for a fresh position (the

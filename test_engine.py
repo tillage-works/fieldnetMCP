@@ -758,6 +758,35 @@ def test_practice_shuttle_checks_pass_one_and_ends():
     assert store.programs[1]["state"] == "finished" and store.kinds()[-1] == "practice-done"
 
 
+
+class StepsSim(Sim):
+    async def plan(self, pid, s):
+        """What server._engine_plan does for a list of steps: the planner, from the pivot's position."""
+        return P.plan_steps(s["steps"], self.angle, D_FULL, CIRCLE_H)
+
+
+def test_steps_program_starts_at_once_and_runs_each_step():
+    sim = StepsSim(angle=100.0, direction="stopped", water=False, depth=0.5)
+    store, eng = setup(sim)
+    prog = store.programs[1]["p"]
+    prog.name = "Two steps"
+    prog.settings = {"kind": "steps", "steps": [
+        {"direction": "forward", "water_on": True, "depth_in": 0.5, "end_deg": 160},
+        {"direction": "forward", "water_on": False, "end_deg": 200},
+    ]}
+    prog.approved = {}
+
+    async def go_():
+        await run_for(sim, eng, 40, until=lambda: store.programs[1]["state"] != "running" and store.runs)
+
+    go(go_())
+    assert store.programs[1]["state"] == "finished", (store.programs[1], store.kinds())
+    assert [(c["direction"], c["water_on"], c["service_stop_deg"]) for c in sim.sent[:2]] == [("forward", True, 160.0), ("forward", False, 200.0)]
+    assert abs(sim.angle - 200.0) < 2.5 and not sim.water  # ended at the last step's stop, dry
+    started = [e for e in store.events if e["kind"] == "started"]
+    assert started and "2 steps" in started[0]["message"]
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in list(globals().items()):

@@ -1443,11 +1443,32 @@ async def _shuttle_plan(pivot_id: str, s: dict[str, Any], poll: bool = True) -> 
     return plan
 
 
+async def _steps_plan(pivot_id: str, s: dict[str, Any], poll: bool = True) -> dict[str, Any]:
+    """A program written as a list of steps, from the pivot's position now (asking the panel first when
+    poll): programs.plan_steps."""
+    p = await resolve_pivot(pivot_id)
+    st = await _engine_observe(p["id"], poll)
+    rcf, frt, angle = st.get("rate_conversion_factor"), st.get("full_run_time"), st.get("current_angle")
+    if not rcf or not frt:
+        raise ValueError("This pivot has no depth calibration or full-circle time in FieldNET, so the steps can't be planned.")
+    if angle is None:
+        raise ValueError("FieldNET hasn't reported where the pivot is.")
+    # The dashboard saves the steps as it sent them ({direction, waterOn, depthIn, endDeg | fullCircle});
+    # the preview passes them already checked.
+    steps = s["steps"] if all("water_on" in x for x in s["steps"]) else steps_settings(s)["steps"]
+    plan = _programs.plan_steps(steps, float(angle), rcf * IN_PER_M, frt / 3600.0)
+    plan["pivot"] = p.get("name")
+    plan["position_as_of"] = datetime.now(TZ).isoformat(timespec="seconds") if st.get("_fresh") else None
+    return plan
+
+
 async def _engine_plan(pivot_id: str, s: dict[str, Any]) -> dict[str, Any]:
-    """Work a program out again at start: a shuttle from the pivot's position now, or an even-up with the
-    settings the owner chose, up to today."""
+    """Work a program out again at start: a shuttle or a list of steps from the pivot's position now, or
+    an even-up with the settings the owner chose, up to today."""
     if s.get("kind") == "shuttle":
         return await _shuttle_plan(pivot_id, s, poll=True)
+    if s.get("kind") == "steps":
+        return await _steps_plan(pivot_id, s, poll=True)
     return await plan_even_up(pivot_id, max_depth_per_pass_in=float(s["maxDepthIn"]), from_date=s.get("fromDate"),
                               to_date=None, target_in=s.get("targetIn"), tolerance_in=float(s.get("toleranceIn") or 0.05),
                               poll=True)
@@ -1798,6 +1819,57 @@ def shuttle_settings(b: Any) -> dict[str, Any]:
     return out
 
 
+def steps_settings(b: Any) -> dict[str, Any]:
+    """Check a step program's settings (the dashboard sends them to preview, and saves them with the
+    program): {steps: [{direction, waterOn, depthIn, endDeg | fullCircle}]}."""
+    if not isinstance(b, dict) or not isinstance(b.get("steps"), list):
+        raise ValueError("Send the steps.")
+    if not 1 <= len(b["steps"]) <= _programs.STEPS_MAX:
+        raise ValueError(f"A program has 1 to {_programs.STEPS_MAX} steps.")
+    out = []
+    for i, st in enumerate(b["steps"], start=1):
+        if not isinstance(st, dict):
+            raise ValueError(f"Step {i} isn't readable.")
+        direction = st.get("direction")
+        if direction not in ("forward", "reverse"):
+            raise ValueError(f"Step {i}: direction must be forward or reverse.")
+        water_on = bool(_bool_or_none(st.get("waterOn"), f"step {i} waterOn"))
+        full = bool(_bool_or_none(st.get("fullCircle"), f"step {i} fullCircle"))
+        end = None if full else _num_in(st.get("endDeg"), 0, 360, f"step {i} endDeg")
+        if not full and end is None:
+            raise ValueError(f"Step {i}: endDeg is needed, or fullCircle.")
+        depth = _num_in(st.get("depthIn"), 0.01, 5, f"step {i} depthIn") if water_on else None
+        if water_on and depth is None:
+            raise ValueError(f"Step {i}: depthIn is needed for a wet step.")
+        out.append({"direction": direction, "water_on": water_on, "depth_in": depth, "end_deg": end, "full_circle": full})
+    return {"kind": "steps", "steps": out}
+
+
+async def api_plan_steps(request: Request):
+    """POST /api/plan-steps (read key): work out a program written as a list of steps, from the pivot's
+    position now. Sends nothing. Body: {pivot, steps: [{direction, waterOn, depthIn, endDeg | fullCircle}], poll?}
+    → 200 the plan with the checked settings · 400 bad input · 404 no such pivot · 422 can't · 502 FieldNET trouble"""
+    try:
+        body = await request.json()
+        settings = steps_settings(body)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"error": "Send a JSON body."}, status_code=400)
+    try:
+        await resolve_pivot(str(body.get("pivot") or ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    try:
+        plan = await _steps_plan(str(body["pivot"]), settings, poll=body.get("poll") is not False)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
+    except Exception as e:  # noqa: BLE001
+        print(f"STEPS plan error: {type(e).__name__}: {e}", flush=True)
+        return JSONResponse({"error": "Couldn't reach the panel through FieldNET right now."}, status_code=502)
+    return JSONResponse({**plan, "settings": settings})
+
+
 async def api_plan_shuttle(request: Request):
     """POST /api/plan-shuttle (read key): work out a shuttle from the pivot's position now. Sends nothing.
     Body: {pivot, fromDeg, toDeg, passes (null = leave on), waterOn, depthIn, first?, poll?}
@@ -1942,6 +2014,7 @@ app.add_route("/", health, methods=["GET"])
 app.add_route("/health", health, methods=["GET"])
 app.add_route("/api/plan-even-up", api_plan_even_up, methods=["POST"])
 app.add_route("/api/plan-shuttle", api_plan_shuttle, methods=["POST"])
+app.add_route("/api/plan-steps", api_plan_steps, methods=["POST"])
 app.add_route("/api/water", api_water, methods=["GET"])
 app.add_route("/api/pivots/{pivot_id}/daily", api_pivot_daily, methods=["GET"])
 app.add_route("/api/pivots/{pivot_id}/live", api_pivot_live, methods=["GET"])

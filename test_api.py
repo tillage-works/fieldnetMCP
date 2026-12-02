@@ -570,6 +570,40 @@ def test_plan_shuttle_endpoint():
         server._engine_observe = real
 
 
+def test_plan_steps_endpoint():
+    fake_fieldnet()
+
+    async def observe(pid, poll):
+        return {"current_angle": 100.0, "rate_conversion_factor": 0.1417 / server.IN_PER_M, "full_run_time": 10.05 * 3600,
+                "_fresh": poll}
+
+    real, server._engine_observe = server._engine_observe, observe
+    try:
+        body = {"pivot": "W-26", "steps": [{"direction": "forward", "waterOn": True, "depthIn": 0.5, "endDeg": 200},
+                                           {"direction": "reverse", "waterOn": False, "endDeg": 150}]}
+        r = client.post("/api/plan-steps", json=body, headers=KEY)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["kind"] == "steps" and [s["end_deg"] for s in d["steps"]] == [200.0, 150.0]
+        assert d["settings"]["steps"][0] == {"direction": "forward", "water_on": True, "depth_in": 0.5, "end_deg": 200.0, "full_circle": False}
+        full = client.post("/api/plan-steps", json={"pivot": "W-26", "steps": [{"direction": "forward", "fullCircle": True}]}, headers=KEY)
+        assert full.status_code == 200 and full.json()["steps"][0]["arc_deg"] == 360.0
+        for bad in ({**body, "steps": []}, {**body, "steps": [{"direction": "up", "endDeg": 10}]},
+                    {**body, "steps": [{"direction": "forward", "waterOn": True, "endDeg": 10}]},
+                    {**body, "steps": [{"direction": "forward"}]}, {**body, "steps": "x"}):
+            assert client.post("/api/plan-steps", json=bad, headers=KEY).status_code == 400, bad
+        assert client.post("/api/plan-steps", json={**body, "steps": [{"direction": "forward", "endDeg": 100}]}, headers=KEY).status_code == 422
+        assert client.post("/api/plan-steps", json={**body, "pivot": "W-99"}, headers=KEY).status_code == 404
+        assert client.post("/api/plan-steps", json=body).status_code == 401
+        plan = asyncio_run(server._engine_plan("W-26", d["settings"]))
+        assert plan["kind"] == "steps" and plan["passes"] == 2
+        # Saved as the dashboard sent it (camelCase): the engine reads that too.
+        saved = asyncio_run(server._engine_plan("W-26", {"kind": "steps", "steps": body["steps"]}))
+        assert [s["end_deg"] for s in saved["steps"]] == [200.0, 150.0]
+    finally:
+        server._engine_observe = real
+
+
 def asyncio_run(coro):
     import asyncio
 
