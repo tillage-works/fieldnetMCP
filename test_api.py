@@ -604,6 +604,14 @@ def test_plan_steps_endpoint():
         server._engine_observe = real
 
 
+def test_app_search_finds_code_around_a_word():
+    files = [("a.js", "x" * 50 + 'h([y("designed_flow"),C("design:type",Number)],e.prototype,"DesignedFlow")' + "y" * 50),
+             ("b.js", "nothing here")]
+    hits = server.app_search(files, r"designed.?flow", room=20)
+    assert [h["match"] for h in hits] == ["designed_flow", "DesignedFlow"] and hits[0]["file"] == "a.js"
+    assert server.app_search(files, "nope") == []
+
+
 def asyncio_run(coro):
     import asyncio
 

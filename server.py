@@ -650,6 +650,8 @@ _MENTION = re.compile(r"end[-_ ]?guns?", re.I)
 # Where the app sends or handles its end gun commands (not the enum lines that only name them).
 _FOCUS = re.compile(r"""\.Endgun(?:Apply|Poll|Status)\b(?!\s*=)|(?<![=:])\s*["'`]endgun-(?:apply|poll|status)["'`]""")
 _app_code: dict[str, Any] = {"at": 0.0, "out": None}
+# The app's JavaScript as last read (url, text), for fieldnet_app_search. Kept with _app_code (6 hours).
+_app_js: dict[str, Any] = {"at": 0.0, "files": []}
 
 
 def _script_urls(text: str, base: str, root: str | None = None) -> list[str]:
@@ -725,6 +727,7 @@ async def _app_code_mentions(max_files: int = 250, max_hits: int = 80, max_bytes
     if _app_code["out"] is not None and time.time() - _app_code["at"] < 6 * 3600:
         return _app_code["out"]
     out: dict[str, Any] = {"pages": {}, "files": [], "focus": [], "models": [], "wire": [], "hits": [], "missing": 0}
+    texts: list[tuple[str, str]] = []
     read_bytes = 0
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 fieldnet-mcp"}) as c:
         for url in APP_URLS:
@@ -752,6 +755,7 @@ async def _app_code_mentions(max_files: int = 250, max_hits: int = 80, max_bytes
                     continue
                 js = resp.text
                 read_bytes += len(js)
+                texts.append((f, js))
                 hits = _mentions(js, f)
                 out["files"].append({"url": f, "bytes": len(js), "hits": len(hits)})
                 out["hits"].extend(hits)
@@ -770,6 +774,22 @@ async def _app_code_mentions(max_files: int = 250, max_hits: int = 80, max_bytes
     out["wire"] = out["wire"][:6]
     out["bytes_read"] = read_bytes
     _app_code.update(at=time.time(), out=out)
+    _app_js.update(at=time.time(), files=texts)
+    return out
+
+
+def app_search(files: list[tuple[str, str]], pattern: str, room: int = 400, limit: int = 30) -> list[dict[str, Any]]:
+    """Snippets around each match of `pattern` (a regular expression, any case) in the app's code."""
+    rx = re.compile(pattern, re.I)
+    out: list[dict[str, Any]] = []
+    for url, js in files:
+        for m in rx.finditer(js):
+            if out and out[-1]["file"] == url and m.start() < out[-1]["from"] + len(out[-1]["text"]):
+                continue  # inside the last snippet
+            start = max(0, m.start() - room)
+            out.append({"file": url, "from": start, "match": m.group(0), "text": js[start:m.end() + room]})
+            if len(out) >= limit:
+                return out
     return out
 
 
@@ -809,6 +829,24 @@ async def pivot_raw(pivot: str) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         out["app_code"] = {"error": f"{type(e).__name__}: {e}"}
     return out
+
+
+@mcp.tool()
+async def fieldnet_app_search(pattern: str, room: int = 400) -> dict[str, Any]:
+    """Search FieldNET's own web app code (public JavaScript) for a word or regular expression, any case, and
+    return the code around each match (at most 30), e.g. "designed.?flow" to find which field or call a
+    setting on the app's screens comes from. Read only; the code is read at most every 6 hours."""
+    if not pattern or len(pattern) > 100:
+        return {"error": "Give a pattern of 1 to 100 characters."}
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return {"error": f"That pattern isn't a regular expression: {e}"}
+    if not _app_js["files"] or time.time() - _app_js["at"] > 6 * 3600:
+        _app_code.update(at=0.0, out=None)
+        await _app_code_mentions()
+    hits = app_search(_app_js["files"], pattern, max(50, min(int(room), 3000)))
+    return {"pattern": pattern, "files_searched": len(_app_js["files"]), "hits": hits}
 
 
 DIRECTION_KEYS = ("forward", "reverse", "stopped")
