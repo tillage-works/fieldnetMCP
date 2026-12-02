@@ -276,6 +276,18 @@ def _r(v: float | None, digits: int) -> float | None:
 StartFn = Callable[[Member], Awaitable[dict[str, Any]]]
 
 
+async def read_automation(db) -> tuple[bool, str | None]:
+    """Pause all automation (the portal's switch, pumpgroups.automation): (paused, by whom).
+    Not paused if the table isn't there yet (before the database update that adds it)."""
+    try:
+        row = await db.fetchrow("SELECT paused, paused_by FROM pumpgroups.automation WHERE id = 1")
+    except Exception as e:  # noqa: BLE001
+        if "does not exist" in str(e):
+            return False, None
+        raise
+    return (bool(row["paused"]), row["paused_by"]) if row else (False, None)
+
+
 class Watcher:
     def __init__(self, db_url: str, get_pivots: Callable[[], Awaitable[list[dict[str, Any]]]], start_pivot: StartFn,
                  tz: ZoneInfo, interval_s: int = 180, allow_live: bool = False,
@@ -354,6 +366,9 @@ class Watcher:
             return set()
         return {r["pivot_id"] for r in rows}
 
+    async def automation(self) -> tuple[bool, str | None]:
+        return await read_automation(await self.pool())
+
     async def heartbeat(self, error: str | None, active: list[str]) -> None:
         db = await self.pool()
         await db.execute("INSERT INTO pumpgroups.watcher (id, last_check_at, last_error, active_groups, allow_live) "
@@ -383,9 +398,11 @@ class Watcher:
 
         pivots = await self.get_pivots()
         mid_program = await self.mid_program()
+        # Pause all automation: decide as usual, but start nothing (logged as what it would do).
+        paused, paused_by = await self.automation()
         alerts = False
         for g, st in active:
-            practice = g.mode != "live" or not self.allow_live
+            practice = g.mode != "live" or not self.allow_live or paused
             events, starts = decide(g, st, pivots, time.time(), mid_program)
             for ev in events:
                 await self.log(g, ev, practice)
@@ -395,7 +412,8 @@ class Watcher:
                 what = f"{s.trigger} {REASON_TEXT[s.reason]}"
                 retry = " (low-pressure retry: one only)" if s.reason == "low-pressure" else ""
                 if practice:
-                    note = "" if g.mode != "live" else " Live control is switched off on the server (WATCHER_ALLOW_LIVE)."
+                    note = (f" All automation is paused{f' (by {paused_by})' if paused_by else ''}." if paused
+                            else "" if g.mode != "live" else " Live control is switched off on the server (WATCHER_ALLOW_LIVE).")
                     await self.log(g, Event("would-start", f"{what}. Would start {s.member.name} ({describe_settings(s.member)})"
                                             f"{retry}.{note}", pivot=s.trigger, fallback=s.member.name, alert=True), True)
                     continue

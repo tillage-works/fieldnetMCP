@@ -8,7 +8,9 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from watcher import Group, Member, WindowState, classify, decide, trigger_for, window_key
+import asyncio
+
+from watcher import Group, Member, Watcher, WindowState, classify, decide, describe_settings, trigger_for, window_key
 
 TZ = ZoneInfo("America/Los_Angeles")
 
@@ -152,6 +154,64 @@ def test_auto_reverse_in_settings_text():
     assert describe_settings(Member("F", "W-5", "fallback", 1, "forward", 50.0, None)) == "forward, water on, 50% speed"
     assert describe_settings(Member("F", "W-5", "fallback", 1, "reverse", None, 0.5, True)) == 'reverse, water on, 0.5" depth, auto reverse on'
     assert describe_settings(Member("F", "W-5", "fallback", 1, "forward", 40.0, None, False)).endswith("auto reverse off")
+
+
+
+class MemWatcher(Watcher):
+    """The watcher's pass with its database in memory."""
+
+    def __init__(self, g: Group, pivots: list[list[dict]]):
+        super().__init__("", self._pivots, self._start, TZ, allow_live=True)
+        self.groups, self.feed = [g], pivots
+        self.paused: tuple[bool, str | None] = (False, None)
+        self.started: list[str] = []
+        self.logged: list[tuple[str, str, bool]] = []
+
+    async def _pivots(self):
+        return self.feed.pop(0)
+
+    async def _start(self, m):
+        self.started.append(m.name)
+        return {"applied": True}
+
+    async def load_groups(self):
+        return self.groups
+
+    async def used_in_window(self, g, key):
+        return set()
+
+    async def mid_program(self):
+        return set()
+
+    async def automation(self):
+        return self.paused
+
+    async def log(self, g, ev, practice):
+        self.logged.append((ev.kind, ev.message, practice))
+
+    async def heartbeat(self, error, active):
+        pass
+
+    async def notify(self):
+        pass
+
+
+def test_pause_all_automation_starts_nothing_but_says_what_it_would():
+    night = datetime(2026, 11, 2, 21, 0, tzinfo=TZ)  # in the nightly window
+    before = [piv("S1", "forward-wet"), piv("S2", "forward-wet"), piv("F1", "stopped"), piv("F2", "stopped")]
+    fault = [piv("S1", "high-pressure-shutdown"), piv("S2", "forward-wet"), piv("F1", "stopped"), piv("F2", "stopped")]
+    w = MemWatcher(group(), [before, fault])
+    w.paused = (True, "Alex Rivera")
+    asyncio.run(w.tick(night))
+    asyncio.run(w.tick(night))
+    assert not w.started
+    would = [m for k, m, practice in w.logged if k == "would-start" and practice]
+    assert would and "W-5" in would[0] and "All automation is paused (by Alex Rivera)" in would[0]
+    # Not paused: the same fault starts the fallback.
+    w2 = MemWatcher(group(), [before, fault])
+    asyncio.run(w2.tick(night))
+    asyncio.run(w2.tick(night))
+    assert w2.started == ["W-5"]
 
 
 if __name__ == "__main__":

@@ -232,6 +232,16 @@ it starts the group's next *fallback* pivot with the direction and speed/depth
 saved for it. The rules are at the top of [`watcher.py`](watcher.py); the
 decisions are tested in `test_watcher.py` (`python test_watcher.py`).
 
+**Pause all automation.** The portal's switch (a row in `pumpgroups.automation`) stops the
+watcher and the program engine together, checked on every pass:
+- the watcher keeps watching and logs what it *would* start ("would-start … All automation is
+  paused"), but starts nothing;
+- the engine pauses every running program as if paused by hand (nothing more is sent; the pivot
+  carries on to the current step's service stop; an alert goes out), and starts nothing armed.
+- Lifting the pause lets armed programs and pump groups carry on; paused programs stay paused
+  until someone arms them again. Without the table (before the database update that adds it),
+  nothing is paused.
+
 | Variable | |
 | --- | --- |
 | `WATCHER_ENABLED` | `1` to run the watcher |
