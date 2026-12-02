@@ -652,6 +652,8 @@ _FOCUS = re.compile(r"""\.Endgun(?:Apply|Poll|Status)\b(?!\s*=)|(?<![=:])\s*["'`
 _app_code: dict[str, Any] = {"at": 0.0, "out": None}
 # The app's JavaScript as last read (url, text), for fieldnet_app_search. Kept with _app_code (6 hours).
 _app_js: dict[str, Any] = {"at": 0.0, "files": []}
+# Searched in the app code on every pivot_raw (fieldnet_app_search does any other).
+RAW_SEARCHES = (r"designed.?flow",)
 
 
 def _script_urls(text: str, base: str, root: str | None = None) -> list[str]:
@@ -826,6 +828,8 @@ async def pivot_raw(pivot: str) -> dict[str, Any]:
     out["paths"] = {path: await _raw_get(path) for path in dict.fromkeys(paths)}
     try:
         out["app_code"] = await _app_code_mentions()
+        # Where FieldNET's screens get settings this server doesn't read yet (the pivot's Designed Flow).
+        out["app_search"] = {p: app_search(_app_js["files"], p, 900, 12) for p in RAW_SEARCHES}
     except Exception as e:  # noqa: BLE001
         out["app_code"] = {"error": f"{type(e).__name__}: {e}"}
     return out
