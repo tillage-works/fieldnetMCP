@@ -422,3 +422,27 @@ the watcher, to every subscribed phone that can see Irrigation:
 
 `GET /api/pivots/{id}/raw` (read key) is `pivot_raw` over HTTP, for the dashboard's owners-only
 *FieldNET details* section.
+
+## History collectors (the dashboard's data spine)
+
+With `PUMPGROUPS_DB_URL` set, the server also keeps history in the dashboard's database
+(`collectors.py`), for trends and fast pages. Each collector has a health row in
+`pumpgroups.collector` (last good read, last error), which the dashboard shows.
+
+- **Pivot status** every 10 minutes (`pumpgroups.pivot_status`), kept 400 days.
+  - **What:** each pivot's state, direction, water, contact, angle, speed, depth and pressure.
+  - **Where from:** the same cached FieldNET list the pivot log reads, so no extra calls.
+- **Water per day** (`pumpgroups.water_day`), every hour.
+  - **What:** each pivot's hours run and applied depth for one farm day, as the Water report
+    works them out.
+  - **Which day:** the newest of the last 14 days that was never read, or was read before
+    FieldNET had settled it (36 hours after the day ends). So a new install fills two weeks
+    within a day, and each day is read once more after it settles.
+  - **When FieldNET can't give a pivot's numbers,** that pivot is left out, and the day is
+    read again.
+- **The tables** come from the dashboard's migration 002, which runs at its deploy. Until then
+  the collectors say so once and look again every 10 minutes.
+- **Turning them off:** `COLLECTORS_ENABLED=0`.
+
+Read only towards FieldNET. The day choice and the rows are pure, so they're tested without
+FieldNET or a database (`test_collectors.py`).
